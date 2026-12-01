@@ -2077,6 +2077,8 @@ int start_wifi_ctrl(wifi_ctrl_t *ctrl)
     ctrl->ctrl_initialized = true;
     init_ignite_function();
     register_endpoint_components(ctrl);
+    /* Covers boots where no WEI RFC sync event is queued (e.g. factory reset). */
+    wei_phase_two_em_reevaluate("boot");
     ctrl_queue_loop(ctrl);
 
 #ifdef ONEWIFI_ANALYTICS_APP_SUPPORT

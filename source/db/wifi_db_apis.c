@@ -353,6 +353,8 @@ static void wei_rfc_schema_to_dml(const struct schema_Wifi_Wei_Rfc_Config *cfg, 
     snprintf(dml->lq.client_whitelist, sizeof(dml->lq.client_whitelist), "%s", cfg->lq_client_whitelist);
 
     dml->wei_diagnostic_enable = cfg->diagnostic_enable;
+    /* Rows written by a release without this column read back as false. */
+    dml->wei_phase_two_enable = cfg->phase_two_enable_exists ? cfg->phase_two_enable : false;
 }
 
 static void wei_rfc_dml_to_schema(const wei_rfc_dml_parameters_t *dml, struct schema_Wifi_Wei_Rfc_Config *cfg)
@@ -392,6 +394,8 @@ static void wei_rfc_dml_to_schema(const wei_rfc_dml_parameters_t *dml, struct sc
     snprintf(cfg->lq_client_whitelist, sizeof(cfg->lq_client_whitelist), "%s", dml->lq.client_whitelist);
 
     cfg->diagnostic_enable = dml->wei_diagnostic_enable;
+    cfg->phase_two_enable = dml->wei_phase_two_enable;
+    cfg->phase_two_enable_exists = true;
 }
 
 /************************************************************************************
@@ -430,12 +434,12 @@ void callback_Wifi_Wei_Rfc_Config(ovsdb_update_monitor_t *mon, struct schema_Wif
 
     wifi_util_dbg_print(WIFI_DB,
         "%s:%d WEI RFC Config New/Modify wei_enable=%d lq_dur=%u "
-        "sc(h_en=%d c_en=%d) gc(h_en=%d c_en=%d) lq(h_en=%d c_en=%d) diag_en=%d\r\n",
+        "sc(h_en=%d c_en=%d) gc(h_en=%d c_en=%d) lq(h_en=%d c_en=%d) diag_en=%d phase_two_en=%d\r\n",
         __func__, __LINE__, rfc_param->wei_enable, rfc_param->lq_meas_duration,
         rfc_param->sc.home_enable, rfc_param->sc.client_enable,
         rfc_param->gc.home_enable, rfc_param->gc.client_enable,
         rfc_param->lq.home_enable, rfc_param->lq.client_enable,
-        rfc_param->wei_diagnostic_enable);
+        rfc_param->wei_diagnostic_enable, rfc_param->wei_phase_two_enable);
 
     /* Marshal onto the ctrl thread (this callback runs on the wifidb event-loop
      * thread); field_id=-1 means "already applied to the DB-mirror cache above,

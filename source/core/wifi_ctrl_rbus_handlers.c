@@ -2050,6 +2050,7 @@ static wei_param_entry_t g_wei_param_table[] = {
     WEI_FIELD(WEI_LQ_CLIENT_WHITELIST_DMPATH,     FIELD_STRING, lq.client_whitelist),
 
     WEI_FIELD(WEI_DIAGNOSTIC_ENABLE_DMPATH,       FIELD_BOOL,   wei_diagnostic_enable),
+    WEI_FIELD(WEI_PHASE_TWO_ENABLE_DMPATH,        FIELD_BOOL,   wei_phase_two_enable),
 };
 #define WEI_PARAM_TABLE_COUNT (sizeof(g_wei_param_table) / sizeof(g_wei_param_table[0]))
 
@@ -2222,6 +2223,219 @@ static bus_error_t wei_set_ignite_enable(char *name, raw_data_t *p_data, bus_use
     return bus_error_success;
 }
 
+/* ============================================================
+ * WEI phase two RFC -> EasyMesh daemon launch
+ *
+ * Device.X_RDKCENTRAL-COM_WEI.PhaseTwo.Enable (Wifi_Wei_Rfc_Config.
+ * phase_two_enable, persisted, default false) decides whether the EM
+ * systemd units run:
+ *   rdk_dev_mode_type_gw  : em_ctrl + em_agent (+ ieee1905 companions)
+ *   rdk_dev_mode_type_ext : em_agent only      (+ ieee1905 agent)
+ *   other modes           : not managed (EasyMesh builds start EM themselves)
+ * The same decision is published to WEI on WEI_EM_SOCKET_ENABLE_EVENT so
+ * WEI receives link-quality IPC from the EM agent instead of OneWifi.
+ * Runs only on the ctrl thread.
+ * ============================================================ */
+#define EM_CTRL_SERVICE            "em_ctrl.service"
+#define EM_AGENT_SERVICE           "em_agent.service"
+#define EM_IEEE1905_CTRL_SERVICE   "ieee1905_em_ctrl.service"
+#define EM_IEEE1905_AGENT_SERVICE  "ieee1905_em_agent.service"
+
+typedef enum {
+    em_unit_state_unknown = 0, /* not touched since OneWifi start */
+    em_unit_state_stopped,
+    em_unit_state_started
+} em_unit_state_t;
+
+static em_unit_state_t s_em_ctrl_state = em_unit_state_unknown;
+static em_unit_state_t s_em_agent_state = em_unit_state_unknown;
+static int s_wei_em_sock_published = -1; /* last value WEI accepted, -1 = none */
+static bool s_wei_em_sock_republish = false;
+
+static const char *em_network_mode_str(unsigned int mode)
+{
+    switch (mode) {
+    case rdk_dev_mode_type_gw:
+        return "GW";
+    case rdk_dev_mode_type_ext:
+        return "EXT";
+    case rdk_dev_mode_type_em_node:
+        return "EM_NODE";
+    case rdk_dev_mode_type_em_colocated_node:
+        return "EM_COLOCATED_NODE";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+static bool em_unit_installed(const char *unit)
+{
+    static const char *dirs[] = { "/etc/systemd/system", "/lib/systemd/system",
+        "/usr/lib/systemd/system" };
+    char path[128];
+
+    for (unsigned int i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", dirs[i], unit);
+        if (access(path, F_OK) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* --no-block: em_agent's ExecStartPre sleeps/waits for wifi init markers,
+ * which must not stall the ctrl thread. */
+static int em_systemctl(const char *action, const char *unit, bool optional)
+{
+    char cmd[128];
+    int ret;
+
+    if (!em_unit_installed(unit)) {
+        if (optional) {
+            wifi_util_info_print(WIFI_CTRL, "%s:%d EM-LAUNCH: optional unit %s not installed, skip %s\n",
+                __func__, __LINE__, unit, action);
+        } else {
+            wifi_util_error_print(WIFI_CTRL,
+                "%s:%d EM-LAUNCH: unit %s not installed on this image, cannot %s it\n",
+                __func__, __LINE__, unit, action);
+        }
+        return -1;
+    }
+
+    snprintf(cmd, sizeof(cmd), "systemctl --no-block %s %s", action, unit);
+    ret = get_stubs_descriptor()->v_secure_system_fn(cmd);
+    if (ret != 0) {
+        wifi_util_error_print(WIFI_CTRL, "%s:%d EM-LAUNCH: '%s' failed ret=%d\n", __func__, __LINE__,
+            cmd, ret);
+    } else {
+        wifi_util_info_print(WIFI_CTRL, "%s:%d EM-LAUNCH: '%s' issued\n", __func__, __LINE__, cmd);
+    }
+    return ret;
+}
+
+static void em_start_unit(em_unit_state_t *state, const char *name, const char *unit,
+    const char *ieee1905_unit)
+{
+    wifi_util_info_print(WIFI_CTRL, "%s:%d EM-LAUNCH: starting %s\n", __func__, __LINE__, name);
+    em_systemctl("start", ieee1905_unit, true);
+    if (em_systemctl("start", unit, false) == 0) {
+        *state = em_unit_state_started;
+        wifi_util_info_print(WIFI_CTRL, "%s:%d EM-LAUNCH: %s start requested (%s)\n", __func__,
+            __LINE__, name, unit);
+    }
+}
+
+static void em_stop_unit(em_unit_state_t *state, const char *name, const char *unit,
+    const char *ieee1905_unit)
+{
+    wifi_util_info_print(WIFI_CTRL, "%s:%d EM-LAUNCH: stopping %s\n", __func__, __LINE__, name);
+    em_systemctl("stop", unit, true);
+    em_systemctl("stop", ieee1905_unit, true);
+    *state = em_unit_state_stopped;
+}
+
+static void wei_em_socket_publish(bool enable)
+{
+    wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
+    bool republish = __atomic_exchange_n(&s_wei_em_sock_republish, false, __ATOMIC_SEQ_CST);
+    raw_data_t data;
+    bus_error_t rc;
+
+    if (!republish && s_wei_em_sock_published == (int)enable) {
+        return;
+    }
+
+    memset(&data, 0, sizeof(data));
+    data.data_type = bus_data_type_boolean;
+    data.raw_data.b = enable;
+    rc = get_bus_descriptor()->bus_event_publish_fn(&ctrl->handle, WEI_EM_SOCKET_ENABLE_EVENT, &data);
+    if (rc == bus_error_success) {
+        s_wei_em_sock_published = (int)enable;
+        wifi_util_info_print(WIFI_CTRL,
+            "%s:%d WEI-RECV-SOCK: published %s=%d, WEI LQ receive socket -> %s\n", __func__,
+            __LINE__, WEI_EM_SOCKET_ENABLE_EVENT, enable,
+            enable ? "/tmp/linkquality_stats_em.sock (EM agent)" :
+                     "/tmp/linkquality_stats.sock (OneWifi)");
+    } else {
+        /* No subscriber yet (WEI not up); WEI's subscribe triggers a republish. */
+        wifi_util_info_print(WIFI_CTRL,
+            "%s:%d WEI-RECV-SOCK: publish %s=%d not delivered rc=%d, will retry on WEI subscribe\n",
+            __func__, __LINE__, WEI_EM_SOCKET_ENABLE_EVENT, enable, rc);
+    }
+}
+
+static void em_launch_apply(bool phase_two_enable, const char *reason)
+{
+    wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
+    unsigned int mode = ctrl->network_mode;
+    bool managed = (mode == rdk_dev_mode_type_gw || mode == rdk_dev_mode_type_ext);
+    bool want_ctrl = managed && phase_two_enable && (mode == rdk_dev_mode_type_gw);
+    bool want_agent = managed && phase_two_enable;
+
+    wifi_util_info_print(WIFI_CTRL,
+        "%s:%d EM-LAUNCH: machine detection reason=%s network_mode=%u(%s) phase_two_enable=%d "
+        "-> em_ctrl=%s em_agent=%s\n",
+        __func__, __LINE__, reason ? reason : "NULL", mode, em_network_mode_str(mode),
+        phase_two_enable, want_ctrl ? "run" : "off", want_agent ? "run" : "off");
+
+    if (!managed) {
+        wifi_util_info_print(WIFI_CTRL,
+            "%s:%d EM-LAUNCH: network_mode %s is not GW/EXT, EM daemons not managed by %s\n",
+            __func__, __LINE__, em_network_mode_str(mode), WEI_PHASE_TWO_ENABLE_DMPATH);
+    }
+
+    /* Unknown state is only forced off in GW/EXT so an image that auto-enables
+     * the units still honours RFC=false; other modes keep their own launcher. */
+    if (!want_agent && (s_em_agent_state == em_unit_state_started ||
+            (managed && s_em_agent_state == em_unit_state_unknown))) {
+        em_stop_unit(&s_em_agent_state, "EM agent", EM_AGENT_SERVICE, EM_IEEE1905_AGENT_SERVICE);
+    }
+    if (!want_ctrl && (s_em_ctrl_state == em_unit_state_started ||
+            (managed && s_em_ctrl_state == em_unit_state_unknown))) {
+        em_stop_unit(&s_em_ctrl_state, "EM controller", EM_CTRL_SERVICE, EM_IEEE1905_CTRL_SERVICE);
+    }
+    if (want_ctrl && s_em_ctrl_state != em_unit_state_started) {
+        em_start_unit(&s_em_ctrl_state, "EM controller", EM_CTRL_SERVICE, EM_IEEE1905_CTRL_SERVICE);
+    }
+    if (want_agent && s_em_agent_state != em_unit_state_started) {
+        em_start_unit(&s_em_agent_state, "EM agent", EM_AGENT_SERVICE, EM_IEEE1905_AGENT_SERVICE);
+    }
+
+    if (managed || s_wei_em_sock_published == 1) {
+        wei_em_socket_publish(want_agent && s_em_agent_state == em_unit_state_started);
+    }
+}
+
+void wei_phase_two_em_reevaluate(const char *reason)
+{
+    em_launch_apply(get_ctrl_wei_rfc_parameters()->wei_phase_two_enable, reason);
+}
+
+/* WEI (re)subscribed: replay the current selection once it is registered. */
+static bus_error_t wei_em_socket_event_sub_handler(char *eventName, bus_event_sub_action_t action,
+    int32_t interval, bool *autoPublish)
+{
+    wei_rfc_field_update_t upd;
+
+    (void)interval;
+    if (autoPublish != NULL) {
+        *autoPublish = false;
+    }
+    wifi_util_info_print(WIFI_CTRL, "%s:%d WEI-RECV-SOCK: %s %s\n", __func__, __LINE__,
+        action == bus_event_action_subscribe ? "subscribe" : "unsubscribe",
+        eventName ? eventName : "NULL");
+    if (action != bus_event_action_subscribe) {
+        return bus_error_success;
+    }
+
+    __atomic_store_n(&s_wei_em_sock_republish, true, __ATOMIC_SEQ_CST);
+    memset(&upd, 0, sizeof(upd));
+    upd.field_id = -1;
+    push_event_to_ctrl_queue(&upd, sizeof(upd), wifi_event_type_command,
+        wifi_event_type_wei_rfc_config, NULL);
+    return bus_error_success;
+}
+
 static int register_wei_bus_elements(bus_data_element_t *elements)
 {
     unsigned int count = WEI_PARAM_TABLE_COUNT;
@@ -2278,6 +2492,17 @@ static int register_wei_bus_elements(bus_data_element_t *elements)
     elements[count].bus_speed = slow_speed;
     elements[count].num_of_table_row = ZERO_TABLE;
     elements[count].data_model_prop.data_format = bus_data_type_uint32;
+    count++;
+
+    /* Provided here, subscribed by WEI (wei_em_socket_retry_subscribe). */
+    elements[count].full_name = (char *)WEI_EM_SOCKET_ENABLE_EVENT;
+    elements[count].type = bus_element_type_event;
+    elements[count].cb_table.get_handler = NULL;
+    elements[count].cb_table.set_handler = NULL;
+    elements[count].cb_table.event_sub_handler = wei_em_socket_event_sub_handler;
+    elements[count].bus_speed = slow_speed;
+    elements[count].num_of_table_row = ZERO_TABLE;
+    elements[count].data_model_prop.data_format = bus_data_type_boolean;
     count++;
 
     return (int)count;
@@ -2384,6 +2609,10 @@ void process_wei_rfc_config_update(wei_rfc_field_update_t *upd)
         pthread_cond_signal(&upd->completion->cond);
         pthread_mutex_unlock(&upd->completion->lock);
     }
+
+    em_launch_apply(cfg->wei_phase_two_enable,
+        (upd != NULL && upd->field_id >= 0 && upd->field_id < (int)WEI_PARAM_TABLE_COUNT) ?
+            g_wei_param_table[upd->field_id].dmpath : "wei_rfc_sync");
 
     wei_notify_rfc_config_changed();
 }
@@ -4980,7 +5209,7 @@ void bus_register_handlers(wifi_ctrl_t *ctrl)
     /* WEI RFC namespace (Device.X_RDKCENTRAL-COM_WEI.*), table-driven so a new
      * WEI RFC parameter only needs one row in g_wei_param_table. */
     {
-        bus_data_element_t weiElements[WEI_PARAM_TABLE_COUNT + 3] = { 0 };
+        bus_data_element_t weiElements[WEI_PARAM_TABLE_COUNT + 4] = { 0 };
         int wei_num_elements = register_wei_bus_elements(weiElements);
 
         rc = get_bus_descriptor()->bus_reg_data_element_fn(&ctrl->handle, weiElements, wei_num_elements);

@@ -3394,6 +3394,7 @@ void process_device_mode_command_event(int device_mode)
         }
     }
     ctrl->webconfig_state |= ctrl_webconfig_state_vap_all_cfg_rsp_pending;
+    wei_phase_two_em_reevaluate("device_mode_change");
 }
 
 void process_sta_trigger_disconnection(unsigned int disconnection_type)

@@ -77,6 +77,67 @@ graph LR
 - **Hardware Abstraction**: Interfaces with WiFi HAL providing platform-independent WiFi management supporting WiFi 5/6/6E/7 standards and vendor-specific features
 
 
+## Service guard
+
+`Device.X_RDKCENTRAL-COM_ServiceGuard.Enable` is a boolean, default false.
+It is stored only in `/nvram/service_guard_enabled`,
+not OVSDB, PSM or syscfg. OneWifi atomically replaces and fsyncs the file on
+enable, and removes it and fsyncs its directory on disable. A persistence
+failure is returned to the caller. Repeated SETs do not rewrite unchanged data.
+
+The file contains one newline-terminated role: `gw` for
+`rdk_dev_mode_type_gw`, `ext` for `rdk_dev_mode_type_ext`, or `none` for other
+modes. The last confirmed role is available before OneWifi starts; OneWifi
+refreshes it at boot and on a device-mode change. `none` retains an enabled
+RFC without starting managed services in an unsupported mode.
+
+Deploy the matching `unified-wifi-mesh` recipe/service changes from Gerrit
+969156. OneWifi does not run systemctl. The recipe installs:
+
+- `ConditionPathExists` and role checks on the managed services, including the
+  optional IEEE1905 companions.
+- `service_guard.service` to start/stop the eligible services.
+- `service_guard.timer` to reconcile again every 30 seconds, including after
+  failed starts. The recipe supplies the installed node/gateway unit lists;
+  the script does not discover services or query their state.
+
+GW enables the node and gateway service groups; EXT enables only the node
+group. Disable stops both groups, including pending starts. The original
+Wi-Fi initialization dependencies and pre-start waits remain in place. A condition alone
+neither periodically checks the file nor stops an already running service.
+Runtime service changes wait for the next timer tick; socket notifications
+follow persistence. RFC SET completion does not confirm socket/service
+readiness. Daemon readiness can take longer because of the existing pre-start
+waits. No path watcher is installed.
+
+OneWifi also performs a typed SET of
+`Device.X_RDKCENTRAL-COM_WEI.EMSocket.Enable` (the same property operation as
+dmcli) and publishes the boolean `EMSocket.EnableEvent`. It replays the
+selection when WEI subscribes. No WEI source change is required for the
+existing property/event handlers. WEI still maintains its separate legacy
+socket-choice flag. A missing WEI provider is logged and does not undo the
+service guard RFC. Socket selection follows the RFC, not service readiness.
+Remote EXT delivery still requires the existing event/RFC forwarding
+mechanism; RBUS is not itself a cross-device transport.
+
+See the [controller-build test guide](docs/service_guard_testing.md) for all
+GW-only and GW+EXT commands, expected states, direct socket tests, and restart
+checks. The marker must not be preinstalled by the image: upgrades from
+releases without the service guard start disabled. An existing marker survives
+OneWifi restarts and firmware changes that preserve NVRAM, without requiring
+an OVSDB migration or a running WEI daemon. A non-EasyMesh image can persist
+and read the RFC but cannot launch absent EM binaries.
+
+An older image without these guarded services cannot be made to honor the
+flag by new-image code. Disable the service guard before downgrading, and backport the
+guards if RFC enforcement is required on the older image. Older WEI code may
+also restore its legacy socket-choice flag; verify/reset `EMSocket.Enable`
+before rollback. The earlier, unshipped OVSDB prototype is not a migration
+source. The generic RFC and marker replace the prototype names; if that
+prototype was tested on a device, reapply the desired value through the new
+RFC after deployment. Existing daemon names and WEI socket endpoints are
+unchanged integration contracts.
+
 ## Design
 
 OneWifi follows a layered, event-driven architecture designed to provide centralized WiFi management while maintaining separation between configuration interfaces, control logic, persistent storage, and hardware abstraction. The design emphasizes modularity, scalability, and real-time responsiveness to both configuration changes and hardware events. The architecture separates concerns between external configuration sources (TR-181 DML and WebConfig), the central WiFi manager, control engine, database layer, and hardware abstraction layer through well-defined interfaces.

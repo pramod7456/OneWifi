@@ -441,6 +441,9 @@ void wifidb_init_wei_rfc_config_default(wei_rfc_dml_parameters_t *config);
  * bus events. Invoked from the ctrl-queue dispatcher in
  * wifi_ctrl_queue_handlers.c on wifi_event_type_wei_rfc_config. */
 void process_wei_rfc_config_update(wei_rfc_field_update_t *upd);
+int service_guard_read(char role[8]);
+int service_guard_persist(bool enable);
+void service_guard_sync(const char *reason);
 rdk_wifi_radio_t* find_radio_config_by_index(uint8_t r_index);
 int get_device_config_list(char *d_list, int size, char *str);
 int get_cm_mac_address(char *mac);

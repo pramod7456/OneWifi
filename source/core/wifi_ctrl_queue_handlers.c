@@ -3393,6 +3393,7 @@ void process_device_mode_command_event(int device_mode)
             start_gateway_vaps(WIFI_ALL_RADIO_INDICES);
         }
     }
+    service_guard_sync("device mode change");
     ctrl->webconfig_state |= ctrl_webconfig_state_vap_all_cfg_rsp_pending;
 }
 

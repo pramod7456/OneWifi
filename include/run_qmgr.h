@@ -64,6 +64,11 @@ extern "C" {
 
 #define WEI_DIAGNOSTIC_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_WEI.Diagnostic.Enable"
 
+#define SERVICE_GUARD_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_ServiceGuard.Enable"
+#define SERVICE_GUARD_FLAG_FILE     "/nvram/service_guard_enabled"
+#define WEI_EM_SOCKET_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_WEI.EMSocket.Enable"
+#define WEI_EM_SOCKET_ENABLE_EVENT  "Device.X_RDKCENTRAL-COM_WEI.EMSocket.EnableEvent"
+
 /* ---- Staying-Connected (SC) TR-181 parameter paths (WiFi-DB owned) ---- */
 #define WEI_SC_HOME_ENABLE_DMPATH          "Device.X_RDKCENTRAL-COM_WEI.SC.Home.Enable"
 #define WEI_SC_HOME_THRESHOLD_DMPATH       "Device.X_RDKCENTRAL-COM_WEI.SC.Home.Threshold"

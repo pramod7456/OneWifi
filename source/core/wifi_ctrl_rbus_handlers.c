@@ -2012,8 +2012,8 @@ static void meshStatusHandler(char *event_name, bus_data_prop_t *p_data, void *u
 /* ============================================================
  * WEI RFC parameter provider (Device.X_RDKCENTRAL-COM_WEI.*)
  *
- * OneWifi now owns storage/persistence for every WEI RFC parameter in
- * Wifi_Wei_Rfc_Config; WEI only keeps a runtime cache fed by GET/subscribe.
+ * The table below owns OVSDB-backed WEI parameters. ServiceGuard is registered
+ * separately: its NVRAM marker must be readable by systemd before OneWifi.
  * A single descriptor table drives GET/SET for all pillar fields so adding
  * a new WEI RFC parameter only requires one new table row.
  * ============================================================ */
@@ -2052,6 +2052,46 @@ static wei_param_entry_t g_wei_param_table[] = {
     WEI_FIELD(WEI_DIAGNOSTIC_ENABLE_DMPATH,       FIELD_BOOL,   wei_diagnostic_enable),
 };
 #define WEI_PARAM_TABLE_COUNT (sizeof(g_wei_param_table) / sizeof(g_wei_param_table[0]))
+
+enum {
+    SERVICE_GUARD_UPDATE = -2,
+    SERVICE_GUARD_REPLAY = -3
+};
+
+static bus_error_t service_guard_get(char *name, raw_data_t *data, bus_user_data_t *user_data)
+{
+    char role[8];
+    (void)name;
+    (void)user_data;
+    if (service_guard_read(role) != 0) {
+        return bus_error_general;
+    }
+    data->data_type = bus_data_type_boolean;
+    data->raw_data.b = role[0] != '\0';
+    data->raw_data_len = sizeof(bool);
+    return bus_error_success;
+}
+
+static bus_error_t service_guard_subscribe(char *name, bus_event_sub_action_t action,
+    int32_t interval, bool *auto_publish)
+{
+    (void)name;
+    (void)interval;
+    if (auto_publish != NULL) {
+        *auto_publish = false;
+    }
+    if (action == bus_event_action_subscribe) {
+        wei_rfc_field_update_t upd = { 0 };
+        upd.field_id = SERVICE_GUARD_REPLAY;
+        if (push_event_to_ctrl_queue(&upd, sizeof(upd), wifi_event_type_command,
+                wifi_event_type_wei_rfc_config, NULL) != RETURN_OK) {
+            wifi_util_error_print(WIFI_CTRL, "%s:%d SERVICE-GUARD: cannot queue socket subscription replay\n",
+                __func__, __LINE__);
+            return bus_error_general;
+        }
+    }
+    return bus_error_success;
+}
 
 static int wei_lookup_param(const char *name)
 {
@@ -2109,21 +2149,22 @@ static bus_error_t wei_get_param(char *name, raw_data_t *p_data, bus_user_data_t
 static bus_error_t wei_set_param(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     (void)user_data;
-    int idx = wei_lookup_param(event_name);
-    if (idx < 0) {
+    bool service_guard = event_name != NULL && strcmp(event_name, SERVICE_GUARD_ENABLE_DMPATH) == 0;
+    int idx = service_guard ? SERVICE_GUARD_UPDATE : wei_lookup_param(event_name);
+    if (idx < 0 && !service_guard) {
         wifi_util_error_print(WIFI_CTRL, "%s:%d unknown WEI RFC param %s\n", __func__, __LINE__,
             event_name ? event_name : "NULL");
         return bus_error_invalid_input;
     }
 
-    wei_param_entry_t *e = &g_wei_param_table[idx];
+    wei_param_entry_t *e = service_guard ? NULL : &g_wei_param_table[idx];
     wei_rfc_field_update_t upd;
     wei_rfc_update_completion_t completion;
     int queue_status;
     memset(&upd, 0, sizeof(upd));
     upd.field_id = idx;
 
-    switch (e->type) {
+    switch (service_guard ? FIELD_BOOL : e->type) {
     case FIELD_BOOL:
         if (p_data->data_type != bus_data_type_boolean) {
             wifi_util_error_print(WIFI_CTRL, "%s:%d %s expects bool\n", __func__, __LINE__, event_name);
@@ -2280,6 +2321,21 @@ static int register_wei_bus_elements(bus_data_element_t *elements)
     elements[count].data_model_prop.data_format = bus_data_type_uint32;
     count++;
 
+    elements[count].full_name = (char *)SERVICE_GUARD_ENABLE_DMPATH;
+    elements[count].type = bus_element_type_method;
+    elements[count].cb_table.get_handler = service_guard_get;
+    elements[count].cb_table.set_handler = wei_set_param;
+    elements[count].bus_speed = slow_speed;
+    elements[count].data_model_prop.data_format = bus_data_type_boolean;
+    count++;
+
+    elements[count].full_name = (char *)WEI_EM_SOCKET_ENABLE_EVENT;
+    elements[count].type = bus_element_type_event;
+    elements[count].cb_table.event_sub_handler = service_guard_subscribe;
+    elements[count].bus_speed = slow_speed;
+    elements[count].data_model_prop.data_format = bus_data_type_boolean;
+    count++;
+
     return (int)count;
 }
 
@@ -2356,8 +2412,12 @@ void process_wei_rfc_config_update(wei_rfc_field_update_t *upd)
 {
     wei_rfc_dml_parameters_t *cfg = get_ctrl_wei_rfc_parameters();
     int status = 0;
+    bool guard = upd != NULL && (upd->field_id == SERVICE_GUARD_UPDATE ||
+        upd->field_id == SERVICE_GUARD_REPLAY);
 
-    if (upd != NULL && upd->field_id >= 0) {
+    if (guard && upd->field_id == SERVICE_GUARD_UPDATE) {
+        status = service_guard_persist(upd->bval);
+    } else if (upd != NULL && upd->field_id >= 0) {
         wei_apply_field_update(cfg, upd);
         if (wifidb_update_wei_rfc_config(cfg) != 0) {
             status = -1;
@@ -2385,7 +2445,13 @@ void process_wei_rfc_config_update(wei_rfc_field_update_t *upd)
         pthread_mutex_unlock(&upd->completion->lock);
     }
 
-    wei_notify_rfc_config_changed();
+    if (guard) {
+        if (status == 0) {
+            service_guard_sync("RFC/subscriber");
+        }
+    } else {
+        wei_notify_rfc_config_changed();
+    }
 }
 
 static void process_device_tunnel_status(const char *status)
@@ -4980,7 +5046,7 @@ void bus_register_handlers(wifi_ctrl_t *ctrl)
     /* WEI RFC namespace (Device.X_RDKCENTRAL-COM_WEI.*), table-driven so a new
      * WEI RFC parameter only needs one row in g_wei_param_table. */
     {
-        bus_data_element_t weiElements[WEI_PARAM_TABLE_COUNT + 3] = { 0 };
+        bus_data_element_t weiElements[WEI_PARAM_TABLE_COUNT + 5] = { 0 };
         int wei_num_elements = register_wei_bus_elements(weiElements);
 
         rc = get_bus_descriptor()->bus_reg_data_element_fn(&ctrl->handle, weiElements, wei_num_elements);

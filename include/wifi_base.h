@@ -547,6 +547,9 @@ typedef struct {
     unsigned int cli_LastDataDownlinkRate;
     unsigned int cli_LastDataUplinkRate;
     unsigned long cli_sleepTime;
+    /* Cumulative bytes for this link; feeds WEI's traffic-weighted MLO LQ aggregation. */
+    unsigned long cli_BytesSent;
+    unsigned long cli_BytesReceived;
 } dev_stats_t;
 
 typedef struct {

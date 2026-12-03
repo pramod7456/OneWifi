@@ -5078,6 +5078,8 @@ int get_mesh_sta_mac_address_for_radio(wifi_platform_property_t *wifi_prop, unsi
    dev->cli_LastDataDownlinkRate = assoc_dev->cli_LastDataDownlinkRate;  
    dev->cli_LastDataUplinkRate = assoc_dev->cli_LastDataUplinkRate;  
    dev->cli_sleepTime = assoc_dev->cli_sleepTime;
+   dev->cli_BytesSent = assoc_dev->cli_BytesSent;
+   dev->cli_BytesReceived = assoc_dev->cli_BytesReceived;
  } 
 
 void populate_stats_mld_info(stats_arg_t *stats, const wifi_associated_dev3_t *dev_stats)

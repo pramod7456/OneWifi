@@ -3633,6 +3633,31 @@ BOOL isVapMeshBackhaul(UINT apIndex)
     return FALSE;
 }
 
+/*
+ * Returns TRUE when the VAP's traffic traverses the mesh backhaul:
+ *  - mesh_backhaul AP VAP (GW side of the backhaul link)
+ *  - mesh_sta VAP (extender side of the backhaul link)
+ *  - any VAP on an extender device (its fronthaul rides the backhaul)
+ * Returns FALSE for fronthaul VAPs on the gateway.
+ */
+BOOL isVapOnMeshBackhaulPath(UINT apIndex)
+{
+    wifi_platform_property_t *wifi_prop = &(get_wifimgr_obj())->hal_cap.wifi_prop;
+    wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
+
+    if (is_vap_mesh_backhaul(wifi_prop, apIndex) || is_vap_mesh_sta(wifi_prop, apIndex)) {
+        return TRUE;
+    }
+
+    if (ctrl != NULL &&
+        (ctrl->network_mode == rdk_dev_mode_type_ext ||
+         ctrl->network_mode == rdk_dev_mode_type_em_node)) {
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
 UINT getNumberRadios()
 {
     return get_number_of_radios(&(get_wifimgr_obj())->hal_cap.wifi_prop);

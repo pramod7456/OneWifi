@@ -301,7 +301,7 @@ int execute_assoc_client_stats_api(wifi_mon_collector_element_t *c_elem, wifi_mo
             copy_assocstats_dev_stats(&dev_array[i], &link_data[i].stats.dev);
             link_data[i].stats.vap_index = args->vap_index;
             link_data[i].stats.radio_index = getRadioIndexFromAp(args->vap_index);
-            link_data[i].stats.is_mesh_backhaul = is_vap_mesh_backhaul(wifi_prop, args->vap_index);
+            link_data[i].stats.is_mesh_backhaul = isVapOnMeshBackhaulPath(args->vap_index);
 #ifdef CONFIG_IEEE80211BE
             wifi_radio_operationParam_t *radioOperation = NULL;
 	    radioOperation = getRadioOperationParam(link_data[i].stats.radio_index);
@@ -570,7 +570,7 @@ int execute_assoc_client_stats_api(wifi_mon_collector_element_t *c_elem, wifi_mo
                             memset(disconnect_link_data, 0, sizeof(linkquality_data_t));
                             to_sta_key(sta->dev_stats.cli_MACAddress, disconnect_link_data->stats.mac_str);
                             disconnect_link_data->stats.vap_index = args->vap_index;
-                            disconnect_link_data->stats.is_mesh_backhaul = is_vap_mesh_backhaul(wifi_prop, args->vap_index);
+                            disconnect_link_data->stats.is_mesh_backhaul = isVapOnMeshBackhaulPath(args->vap_index);
                             bss_param = Get_wifi_object_bss_parameter(args->vap_index);
                             if (bss_param == NULL) {
                                  wifi_util_error_print(WIFI_MON, "%s:%d Failed to get bss info for vap index %d\n", __func__,
@@ -628,7 +628,7 @@ int execute_assoc_client_stats_api(wifi_mon_collector_element_t *c_elem, wifi_mo
                     memset(remove_link_data, 0, sizeof(linkquality_data_t));
                     to_sta_key(tmp_sta->dev_stats.cli_MACAddress, remove_link_data->stats.mac_str);
                     remove_link_data->stats.vap_index = args->vap_index;
-                    remove_link_data->stats.is_mesh_backhaul = is_vap_mesh_backhaul(wifi_prop, args->vap_index);
+                    remove_link_data->stats.is_mesh_backhaul = isVapOnMeshBackhaulPath(args->vap_index);
                     bss_param = Get_wifi_object_bss_parameter(args->vap_index);
                     if (bss_param == NULL) {
                         wifi_util_error_print(WIFI_MON, "%s:%d Failed to get bss info for vap index %d\n", __func__,

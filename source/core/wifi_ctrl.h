@@ -433,6 +433,7 @@ BOOL isVapHotspotOpen6g(UINT apIndex);
 BOOL isVapHotspotSecure5g(UINT apIndex);
 BOOL isVapHotspotSecure6g(UINT apIndex);
 BOOL isVapMeshBackhaul(UINT apIndex);
+BOOL isVapOnMeshBackhaulPath(UINT apIndex);
 int getVAPIndexFromName(CHAR *vapName, UINT *apIndex);
 BOOL isVapLnfSecure(UINT apIndex);
 wifi_vap_info_t *getVapInfo(UINT apIndex);

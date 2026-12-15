@@ -2711,6 +2711,7 @@ void process_factory_reset_command(bool type)
     wifi_util_dbg_print(WIFI_DB,"WIFI Factory reset started wifi db %d\n",__LINE__);
     get_wifidb_obj()->desc.init_tables_fn();
     get_wifidb_obj()->desc.init_default_value_fn();
+    service_guard_sync("factory reset");
     wifi_util_dbg_print(WIFI_DB,"WIFI Factory reset initiated default value %d\n",__LINE__);
     start_wifi_services();
     if (repurposed) {

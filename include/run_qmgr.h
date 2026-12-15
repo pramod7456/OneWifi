@@ -65,9 +65,10 @@ extern "C" {
 #define WEI_DIAGNOSTIC_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_WEI.Diagnostic.Enable"
 
 #define SERVICE_GUARD_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_ServiceGuard.Enable"
-#define SERVICE_GUARD_FLAG_FILE     "/nvram/service_guard_enabled"
-#define WEI_EM_SOCKET_ENABLE_DMPATH "Device.X_RDKCENTRAL-COM_WEI.EMSocket.Enable"
-#define WEI_EM_SOCKET_ENABLE_EVENT  "Device.X_RDKCENTRAL-COM_WEI.EMSocket.EnableEvent"
+#define SERVICE_GUARD_ENABLE_EVENT  "Device.X_RDKCENTRAL-COM_ServiceGuard.EnableEvent"
+/* Runtime copy of the Wifi_Rfc_Config.service_guard_rfc OVSDB value for systemd,
+ * WEI and em_agent; rebuilt by OneWifi on every start. */
+#define SERVICE_GUARD_FLAG_FILE     "/tmp/service_guard_enabled"
 
 /* ---- Staying-Connected (SC) TR-181 parameter paths (WiFi-DB owned) ---- */
 #define WEI_SC_HOME_ENABLE_DMPATH          "Device.X_RDKCENTRAL-COM_WEI.SC.Home.Enable"

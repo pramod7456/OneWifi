@@ -689,6 +689,7 @@ typedef struct {
     int  wei_rfc_mask;
     bool xfi_tel_enable_rfc;
     bool multiap_rfc;
+    bool service_guard_rfc;
     bool repurposed_vap_enable;
     wifi_security_modes_t repurposed_vap_security_mode;
 } wifi_rfc_dml_parameters_t;

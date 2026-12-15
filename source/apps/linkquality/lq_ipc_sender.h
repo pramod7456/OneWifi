@@ -77,8 +77,9 @@ int lq_ipc_send(uint32_t msg_type, const void *entries,
 
 /*
  * Identity of this sending device, as stamped into stats_arg_t::src_dev_id.
- * The factory serial number, read from /tmp/factory_nvram.data exactly once
- * per process; every later call returns the cached value.
+ * The factory serial number, read from /tmp/serial.txt on XLE
+ * (XLE_PORT or _WNXL11BWL_PRODUCT_REQ_), otherwise /tmp/factory_nvram.data.
+ * Read once per process; every later call returns the cached value.
  */
 const char *lq_ipc_src_dev_id(void);
 

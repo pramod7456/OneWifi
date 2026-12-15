@@ -27,8 +27,13 @@
 #include "wifi_util.h"
 #include "run_qmgr.h"
 
-/* Factory data file holding this device's serial number, as "Serial <value>". */
-#define LQ_FACTORY_NVRAM_PATH "/tmp/factory_nvram.data"
+#if defined(XLE_PORT) || defined(_WNXL11BWL_PRODUCT_REQ_)
+#define LQ_SERIAL_PATH "/tmp/serial.txt"
+#define LQ_SERIAL_FORMAT "DEVICE_SERIAL_NUMBER=%63s"
+#else
+#define LQ_SERIAL_PATH "/tmp/factory_nvram.data"
+#define LQ_SERIAL_FORMAT "Serial %63s"
+#endif
 
 static int lq_ipc_fd = -1;
 static char lq_src_dev_id[WIFI_SRC_DEV_ID_LEN] = { 0 };
@@ -39,25 +44,31 @@ static void lq_read_src_dev_id(void)
     char line[256];
     FILE *fp;
 
-    fp = fopen(LQ_FACTORY_NVRAM_PATH, "r");
+    fp = fopen(LQ_SERIAL_PATH, "r");
     if (fp == NULL) {
         wifi_util_error_print(WIFI_APPS, "SRC_DEV_ID %s:%d fopen(%s) failed: %s\n",
-            __func__, __LINE__, LQ_FACTORY_NVRAM_PATH, strerror(errno));
+            __func__, __LINE__, LQ_SERIAL_PATH, strerror(errno));
         return;
     }
 
     while (fgets(line, sizeof(line), fp) != NULL) {
         /* Width must stay WIFI_SRC_DEV_ID_LEN - 1. */
-        if (sscanf(line, "Serial %63s", lq_src_dev_id) == 1) {
+        if (sscanf(line, LQ_SERIAL_FORMAT, lq_src_dev_id) == 1) {
             break;
         }
     }
 
     fclose(fp);
 
+    if (lq_src_dev_id[0] == '\0') {
+        wifi_util_error_print(WIFI_APPS, "SRC_DEV_ID %s:%d no serial number in %s\n",
+            __func__, __LINE__, LQ_SERIAL_PATH);
+        return;
+    }
+
     wifi_util_info_print(WIFI_APPS,
         "SRC_DEV_ID %s:%d onewifi source device id = '%s' (read once from %s)\n",
-        __func__, __LINE__, lq_src_dev_id, LQ_FACTORY_NVRAM_PATH);
+        __func__, __LINE__, lq_src_dev_id, LQ_SERIAL_PATH);
 }
 
 const char *lq_ipc_src_dev_id(void)

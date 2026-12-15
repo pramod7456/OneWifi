@@ -2037,7 +2037,7 @@ static void meshStatusHandler(char *event_name, bus_data_prop_t *p_data, void *u
  * WEI RFC parameter provider (Device.X_RDKCENTRAL-COM_WEI.*)
  *
  * The table below owns OVSDB-backed WEI parameters. ServiceGuard is registered
- * separately: its NVRAM marker must be readable by systemd before OneWifi.
+ * separately: it lives in Wifi_Rfc_Config and is mirrored to a /tmp marker.
  * A single descriptor table drives GET/SET for all pillar fields so adding
  * a new WEI RFC parameter only requires one new table row.
  * ============================================================ */
@@ -2086,14 +2086,10 @@ enum {
 
 static bus_error_t service_guard_get(char *name, raw_data_t *data, bus_user_data_t *user_data)
 {
-    char role[8];
     (void)name;
     (void)user_data;
-    if (service_guard_read(role) != 0) {
-        return bus_error_general;
-    }
     data->data_type = bus_data_type_boolean;
-    data->raw_data.b = role[0] != '\0';
+    data->raw_data.b = get_ctrl_rfc_parameters()->service_guard_rfc;
     data->raw_data_len = sizeof(bool);
     return bus_error_success;
 }
@@ -2360,7 +2356,7 @@ static int register_wei_bus_elements(bus_data_element_t *elements)
     elements[count].data_model_prop.data_format = bus_data_type_boolean;
     count++;
 
-    elements[count].full_name = (char *)WEI_EM_SOCKET_ENABLE_EVENT;
+    elements[count].full_name = (char *)SERVICE_GUARD_ENABLE_EVENT;
     elements[count].type = bus_element_type_event;
     elements[count].cb_table.event_sub_handler = service_guard_subscribe;
     elements[count].bus_speed = slow_speed;

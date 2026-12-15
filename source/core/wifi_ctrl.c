@@ -2022,29 +2022,6 @@ int validate_and_sync_private_vap_credentials()
     return RETURN_OK;
 }
 
-int service_guard_read(char role[8])
-{
-    FILE *fp = fopen(SERVICE_GUARD_FLAG_FILE, "r");
-    if (fp == NULL) {
-        if (errno == ENOENT) {
-            role[0] = '\0';
-            return 0;
-        }
-        wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: read %s: %s\n",
-            SERVICE_GUARD_FLAG_FILE, strerror(errno));
-        return -1;
-    }
-    bool valid = fgets(role, 8, fp) != NULL &&
-        (strcmp(role, "gw\n") == 0 || strcmp(role, "ext\n") == 0 || strcmp(role, "none\n") == 0);
-    valid = valid && fgetc(fp) == EOF && !ferror(fp);
-    if (fclose(fp) != 0 || !valid) {
-        wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: invalid/unreadable %s\n",
-            SERVICE_GUARD_FLAG_FILE);
-        return -1;
-    }
-    return 0;
-}
-
 static const char *service_guard_role(void)
 {
     unsigned int mode = ((wifi_ctrl_t *)get_wifictrl_obj())->network_mode;
@@ -2052,73 +2029,68 @@ static const char *service_guard_role(void)
         mode == rdk_dev_mode_type_ext ? "ext\n" : "none\n";
 }
 
+/* Wifi_Rfc_Config.service_guard_rfc in OVSDB is the only persistent copy. */
 int service_guard_persist(bool enable)
 {
-    char previous[8], temporary[] = SERVICE_GUARD_FLAG_FILE ".XXXXXX";
-    const char *role = enable ? service_guard_role() : "";
-    int fd = -1, status = -1, error;
-    int dir_fd = open("/nvram", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0) {
-        goto done;
+    wifi_rfc_dml_parameters_t *db = get_wifi_db_rfc_parameters();
+    bool previous = db->service_guard_rfc;
+
+    db->service_guard_rfc = enable;
+    if (get_wifidb_obj()->desc.update_rfc_config_fn(0, get_ctrl_rfc_parameters()) != 0) {
+        db->service_guard_rfc = previous;
+        get_ctrl_rfc_parameters();
+        wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: OVSDB update service_guard_rfc=%d failed\n",
+            enable);
+        return -1;
     }
-    if (service_guard_read(previous) != 0 || strcmp(previous, role) != 0) {
-        if (enable) {
-            fd = mkstemp(temporary);
-            if (fd < 0 || dprintf(fd, "%s", role) < 0 || fsync(fd) != 0 ||
-                rename(temporary, SERVICE_GUARD_FLAG_FILE) != 0) {
-                goto done;
-            }
-        } else if (unlink(SERVICE_GUARD_FLAG_FILE) != 0 && errno != ENOENT) {
-            goto done;
-        }
+    wifi_util_info_print(WIFI_CTRL, "SERVICE-GUARD: OVSDB service_guard_rfc=%d saved\n", enable);
+    return 0;
+}
+
+/* Atomically mirror the OVSDB value into SERVICE_GUARD_FLAG_FILE ("" removes it). */
+static int service_guard_write_marker(const char *role)
+{
+    char temporary[] = SERVICE_GUARD_FLAG_FILE ".XXXXXX";
+    int fd;
+    bool ok;
+
+    if (role[0] == '\0') {
+        return (unlink(SERVICE_GUARD_FLAG_FILE) == 0 || errno == ENOENT) ? 0 : -1;
     }
-    /* Commit the rename/removal, including a retry after a failed directory sync. */
-    status = fsync(dir_fd);
-done:
-    error = errno;
-    if (fd >= 0 && close(fd) != 0) {
-        status = -1;
-        error = errno;
+    fd = mkstemp(temporary);
+    if (fd < 0) {
+        return -1;
     }
-    if (fd >= 0 && unlink(temporary) != 0 && errno != ENOENT) {
-        status = -1;
-        error = errno;
+    ok = fchmod(fd, 0644) == 0 && dprintf(fd, "%s", role) > 0;
+    ok = close(fd) == 0 && ok && rename(temporary, SERVICE_GUARD_FLAG_FILE) == 0;
+    if (!ok) {
+        unlink(temporary);
     }
-    if (dir_fd >= 0 && close(dir_fd) != 0) {
-        status = -1;
-        error = errno;
-    }
-    if (status != 0) {
-        wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: persist %s=%d failed: %s\n",
-            SERVICE_GUARD_FLAG_FILE, enable, strerror(error));
-    }
-    return status;
+    return ok ? 0 : -1;
 }
 
 void service_guard_sync(const char *reason)
 {
-    char role[8];
-    if (service_guard_read(role) != 0) {
-        return;
-    }
-    bool enabled = role[0] != '\0';
-    if (enabled && strcmp(role, service_guard_role()) != 0 && service_guard_persist(true) != 0) {
-        return;
-    }
     wifi_ctrl_t *ctrl = (wifi_ctrl_t *)get_wifictrl_obj();
+    bool enabled = get_ctrl_rfc_parameters()->service_guard_rfc;
+    const char *role = enabled ? service_guard_role() : "";
     raw_data_t data = { .data_type = bus_data_type_boolean, .raw_data_len = sizeof(bool) };
-    data.raw_data.b = enabled && strcmp(service_guard_role(), "none\n") != 0;
-    bus_error_t local = get_bus_descriptor()->bus_set_fn(&ctrl->handle,
-        WEI_EM_SOCKET_ENABLE_DMPATH, &data);
-    bus_error_t event = get_bus_descriptor()->bus_event_publish_fn(&ctrl->handle,
-        WEI_EM_SOCKET_ENABLE_EVENT, &data);
-    if (local != bus_error_success || event != bus_error_success) {
+
+    if (service_guard_write_marker(role) != 0) {
+        wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: cannot update %s: %s\n",
+            SERVICE_GUARD_FLAG_FILE, strerror(errno));
+    }
+    data.raw_data.b = enabled && strcmp(role, "none\n") != 0;
+    if (get_bus_descriptor()->bus_event_publish_fn(&ctrl->handle, SERVICE_GUARD_ENABLE_EVENT,
+            &data) != bus_error_success) {
         wifi_util_error_print(WIFI_CTRL,
-            "SERVICE-GUARD: socket SET rc=%d event rc=%d; RFC retained, retry on subscribe\n", local, event);
+            "SERVICE-GUARD: publish %s failed; WEI follows %s on its next tick\n",
+            SERVICE_GUARD_ENABLE_EVENT, SERVICE_GUARD_FLAG_FILE);
     }
     wifi_util_info_print(WIFI_CTRL,
-        "SERVICE-GUARD: %s mode=%u enabled=%d requested socket=%s; systemd owns launch\n",
-        reason, ctrl->network_mode, enabled,
+        "SERVICE-GUARD: %s mode=%u ovsdb=%d marker=%.*s requested socket=%s; systemd owns launch\n",
+        reason, ctrl->network_mode, enabled, enabled ? (int)strcspn(role, "\n") : 7,
+        enabled ? role : "removed",
         data.raw_data.b ? "/tmp/linkquality_stats_em.sock" : "/tmp/linkquality_stats.sock");
 }
 
@@ -3245,6 +3217,8 @@ wifi_rfc_dml_parameters_t *get_ctrl_rfc_parameters(void)
         g_wifi_mgr->rfc_dml_parameters.xfi_tel_enable_rfc;
     g_wifi_mgr->ctrl.rfc_params.multiap_rfc =
         g_wifi_mgr->rfc_dml_parameters.multiap_rfc;
+    g_wifi_mgr->ctrl.rfc_params.service_guard_rfc =
+        g_wifi_mgr->rfc_dml_parameters.service_guard_rfc;
     snprintf(g_wifi_mgr->ctrl.rfc_params.rfc_id, sizeof(g_wifi_mgr->ctrl.rfc_params.rfc_id), "%s", g_wifi_mgr->rfc_dml_parameters.rfc_id);
     return &g_wifi_mgr->ctrl.rfc_params;
 }

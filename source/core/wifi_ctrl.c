@@ -2022,11 +2022,13 @@ int validate_and_sync_private_vap_credentials()
     return RETURN_OK;
 }
 
+/* Only GW and EXT may run the EasyMesh services; any other mode has no role (""),
+ * so the marker is removed even while the RFC stays enabled in OVSDB. */
 static const char *service_guard_role(void)
 {
     unsigned int mode = ((wifi_ctrl_t *)get_wifictrl_obj())->network_mode;
     return mode == rdk_dev_mode_type_gw ? "gw\n" :
-        mode == rdk_dev_mode_type_ext ? "ext\n" : "none\n";
+        mode == rdk_dev_mode_type_ext ? "ext\n" : "";
 }
 
 /* Wifi_Rfc_Config.service_guard_rfc in OVSDB is the only persistent copy. */
@@ -2080,7 +2082,7 @@ void service_guard_sync(const char *reason)
         wifi_util_error_print(WIFI_CTRL, "SERVICE-GUARD: cannot update %s: %s\n",
             SERVICE_GUARD_FLAG_FILE, strerror(errno));
     }
-    data.raw_data.b = enabled && strcmp(role, "none\n") != 0;
+    data.raw_data.b = role[0] != '\0';
     if (get_bus_descriptor()->bus_event_publish_fn(&ctrl->handle, SERVICE_GUARD_ENABLE_EVENT,
             &data) != bus_error_success) {
         wifi_util_error_print(WIFI_CTRL,
@@ -2089,8 +2091,8 @@ void service_guard_sync(const char *reason)
     }
     wifi_util_info_print(WIFI_CTRL,
         "SERVICE-GUARD: %s mode=%u ovsdb=%d marker=%.*s requested socket=%s; systemd owns launch\n",
-        reason, ctrl->network_mode, enabled, enabled ? (int)strcspn(role, "\n") : 7,
-        enabled ? role : "removed",
+        reason, ctrl->network_mode, enabled, data.raw_data.b ? (int)strcspn(role, "\n") : 7,
+        data.raw_data.b ? role : "removed",
         data.raw_data.b ? "/tmp/linkquality_stats_em.sock" : "/tmp/linkquality_stats.sock");
 }
 

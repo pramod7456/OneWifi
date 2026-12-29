@@ -91,29 +91,33 @@ WEI and em_agent read only this marker, so they never need an OVSDB client
 and keep working while OneWifi restarts.
 
 The file contains one newline-terminated role: `gw` for
-`rdk_dev_mode_type_gw`, `ext` for `rdk_dev_mode_type_ext`, or `none` for other
-modes. After a reboot the marker exists only once OneWifi has started, so the
-managed services start on the first timer tick after that. `none` retains an enabled
-RFC without starting managed services in an unsupported mode.
+`rdk_dev_mode_type_gw` or `ext` for `rdk_dev_mode_type_ext`. In any other
+mode there is no role and the marker is removed, so an enabled RFC is kept in
+OVSDB without starting managed services in an unsupported mode. After a
+reboot the marker exists only once OneWifi has started, and the managed
+services start as soon as it appears.
 
 Deploy the matching `unified-wifi-mesh` recipe/service changes from Gerrit
 973075. OneWifi does not run systemctl. The recipe installs:
 
-- `ConditionPathExists` and role checks on the managed services, including the
-  optional IEEE1905 companions.
+- `service-guard.conf` drop-ins with `ConditionPathExists` and role checks on
+  the managed services, including the optional IEEE1905 companions.
 - `service_guard.service` to start/stop the eligible services.
-- `service_guard.timer` to reconcile again every 30 seconds, including after
-  failed starts. The recipe supplies the installed node/gateway unit lists;
-  the script does not discover services or query their state.
+- `service_guard.path` to run that service whenever the marker is created,
+  replaced or removed.
+- `service_guard.timer` as a safety net that reconciles again every 5 minutes,
+  including after failed starts. The recipe supplies the installed
+  node/gateway unit lists; the script does not discover services or query
+  their state.
 
 GW enables the node and gateway service groups; EXT enables only the node
 group. Disable stops both groups, including pending starts. The original
 Wi-Fi initialization dependencies and pre-start waits remain in place. A condition alone
 neither periodically checks the file nor stops an already running service.
-Runtime service changes wait for the next timer tick; socket notifications
-follow persistence. RFC SET completion does not confirm socket/service
-readiness. Daemon readiness can take longer because of the existing pre-start
-waits. No path watcher is installed.
+Runtime service changes follow the marker through the path unit; socket
+notifications follow persistence. RFC SET completion does not confirm
+socket/service readiness. Daemon readiness can take longer because of the
+existing pre-start waits.
 
 OneWifi publishes the boolean
 `Device.X_RDKCENTRAL-COM_ServiceGuard.EnableEvent` and replays it when WEI
